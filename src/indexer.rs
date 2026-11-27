@@ -206,10 +206,12 @@ pub(crate) struct Indexer {
     /// Dirty flag: set to true when definitions change and bare_name_cache needs rebuild.
     /// Rebuild is deferred until next read; avoids full rebuild on every keystroke.
     pub(crate) bare_names_dirty: AtomicBool,
-    /// Last completion result: (uri, context_key, items).
-    /// `context_key` = line text up to (but not including) the current word.
-    /// When the key matches, the cached items are returned without recomputation —
-    /// covers the common "typing more characters in the same word/after same dot" case.
+    /// Last completion result: (context_key, prefix, items, hit_cap).
+    /// `context_key` = uri, line and the line text up to (but not including) the current word;
+    /// `prefix` = the part of the word the items were computed for.
+    /// When the key matches and the list covers the requested prefix, the cached items are
+    /// returned without recomputation — covers the common "typing more characters in the same
+    /// word/after same dot" case.
     pub(crate) last_completion: std::sync::Mutex<Option<CompletionCacheEntry>>,
     /// Cache for the ancestor type-name sets computed by `collect_this_extensions`.
     /// Key: `"ClassName@file_uri"`. Value: the resolved ancestor set.

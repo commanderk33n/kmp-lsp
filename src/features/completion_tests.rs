@@ -52,13 +52,14 @@ fn store_in_cache_rejects_stale_write_racing_a_concurrent_reindex() {
     store_in_cache(
         &indexer,
         key.clone(),
+        "",
         &stale_items,
         false,
         epoch_at_request_start,
     );
 
     assert!(
-        cache_hit(&indexer, &key).is_none(),
+        cache_hit(&indexer, &key, "").is_none(),
         "a completion result computed before a concurrent reindex must not \
          be allowed to re-populate the cache after that reindex cleared it"
     );

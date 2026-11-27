@@ -3870,3 +3870,70 @@ fn every_builtin_type_names_a_type_in_scope() {
         );
     }
 }
+
+/// More bare-word matches than the cap: the list for the first letter is cut,
+/// so typing on within the word must be answered with a list for the longer
+/// prefix. `did_change` only updates the live text; the reindex that clears
+/// the completion cache is debounced and has not run yet.
+#[test]
+fn capped_bare_completion_is_not_reused_for_a_longer_prefix() {
+    let library_uri = uri("/Lib.kt");
+    let caller_uri = uri("/Use.kt");
+    let idx = Indexer::new();
+    let mut library = String::from("package com.pkg\n");
+    for number in 0..(crate::resolver::COMPLETION_CAP + 100) {
+        library.push_str(&format!("fun sa{number:04}() {{}}\n"));
+    }
+    library.push_str("fun szTarget() {}\n");
+    idx.index_content(&library_uri, &library);
+    idx.index_content(&caller_uri, "package com.pkg\nfun demo() {\n  s\n}");
+
+    let (first, hit_cap) =
+        crate::features::completion::run_completions(&idx, &caller_uri, Position::new(2, 3), false);
+    assert!(hit_cap, "expected the list for `s` to be cut at the cap");
+    assert!(
+        !first.iter().any(|item| item.label == "szTarget"),
+        "test setup: szTarget must be among the items cut off for `s`"
+    );
+
+    idx.set_live_lines(&caller_uri, "package com.pkg\nfun demo() {\n  szT\n}");
+    let (items, _) =
+        crate::features::completion::run_completions(&idx, &caller_uri, Position::new(2, 5), false);
+    let labels: Vec<&str> = items.iter().map(|item| item.label.as_str()).collect();
+    assert!(
+        labels.contains(&"szTarget"),
+        "szTarget missing after typing on; got {} items starting with {:?}",
+        labels.len(),
+        &labels[..labels.len().min(3)]
+    );
+}
+
+/// A list computed for a longer prefix must not answer a shorter one
+/// (the user deleted a character).
+#[test]
+fn bare_completion_is_not_reused_for_a_shorter_prefix() {
+    let library_uri = uri("/Lib.kt");
+    let caller_uri = uri("/Use.kt");
+    let idx = Indexer::new();
+    idx.index_content(
+        &library_uri,
+        "package com.pkg\nfun szTarget() {}\nfun szOther() {}\n",
+    );
+    idx.index_content(&caller_uri, "package com.pkg\nfun demo() {\n  szT\n}");
+
+    let (first, _) =
+        crate::features::completion::run_completions(&idx, &caller_uri, Position::new(2, 5), false);
+    assert!(
+        !first.iter().any(|item| item.label == "szOther"),
+        "test setup: szOther must not match `szT`"
+    );
+
+    idx.set_live_lines(&caller_uri, "package com.pkg\nfun demo() {\n  sz\n}");
+    let (items, _) =
+        crate::features::completion::run_completions(&idx, &caller_uri, Position::new(2, 4), false);
+    let labels: Vec<&str> = items.iter().map(|item| item.label.as_str()).collect();
+    assert!(
+        labels.contains(&"szOther"),
+        "szOther missing after deleting a character; got {labels:?}"
+    );
+}

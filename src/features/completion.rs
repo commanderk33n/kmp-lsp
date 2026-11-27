@@ -172,7 +172,7 @@ pub(crate) fn run_completions(
     let before = before_cursor(&line, position.character);
     let (prefix, before_prefix) = split_prefix(before);
     let cache_key = completion_cache_key(uri, before_prefix, position.line);
-    if let Some((cached, hit_cap)) = cache_hit(index, &cache_key) {
+    if let Some((cached, hit_cap)) = cache_hit(index, &cache_key, prefix) {
         return (cached, hit_cap);
     }
 
@@ -226,7 +226,7 @@ pub(crate) fn run_completions(
         add_named_arg_completions(index, &mut items, uri, prefix, ctx.call_info.as_ref());
     }
 
-    store_in_cache(index, cache_key, &items, hit_cap, epoch);
+    store_in_cache(index, cache_key, prefix, &items, hit_cap, epoch);
     (items, hit_cap)
 }
 
@@ -234,19 +234,25 @@ pub(crate) fn run_completions(
 
 /// Build the cache key for a completion request.
 ///
-/// The key always omits the prefix so that subsequent keystrokes (e.g. `l` →
-/// `la` → `lau`) hit the cache and the client fuzzy-filters the result list.
-/// One server round-trip per context (uri + line + preceding text), then instant
-/// for every additional character typed.
+/// The key omits the prefix so that subsequent keystrokes (e.g. `l` → `la` →
+/// `lau`) can hit the cache and the client fuzzy-filters the result list.
+/// Whether a cached list may answer a given prefix is decided in [`cache_hit`].
 fn completion_cache_key(uri: &Url, before_prefix: &str, line: u32) -> String {
     format!("{}|{}|{}", uri.as_str(), before_prefix, line)
 }
 
-/// Return cached `(items, hit_cap)` if the last completion key matches, `None` otherwise.
-fn cache_hit(index: &Indexer, key: &str) -> Option<(Vec<CompletionItem>, bool)> {
+/// Return cached `(items, hit_cap)` if the last completion covers this request, `None` otherwise.
+///
+/// The cached list holds the matches of the prefix it was computed for. It
+/// answers that prefix again, and a longer one as long as it was not cut at
+/// the cap: a cut list no longer holds every match of the longer prefix. A
+/// shorter prefix (a character was deleted) always needs a new list.
+fn cache_hit(index: &Indexer, key: &str, prefix: &str) -> Option<(Vec<CompletionItem>, bool)> {
     let guard = index.last_completion.lock().ok()?;
-    let (ref k, _, ref cached, hit_cap) = *(*guard).as_ref()?;
-    (k.as_str() == key).then(|| (cached.clone(), hit_cap))
+    let (ref k, ref cached_prefix, ref cached, hit_cap) = *(*guard).as_ref()?;
+    let covers =
+        prefix == cached_prefix || (!hit_cap && prefix.starts_with(cached_prefix.as_str()));
+    (k.as_str() == key && covers).then(|| (cached.clone(), hit_cap))
 }
 
 /// Persist the latest completion result for subsequent identical requests.
@@ -257,6 +263,7 @@ fn cache_hit(index: &Indexer, key: &str) -> Option<(Vec<CompletionItem>, bool)> 
 fn store_in_cache(
     index: &Indexer,
     key: String,
+    prefix: &str,
     items: &[CompletionItem],
     hit_cap: bool,
     epoch: u64,
@@ -267,7 +274,7 @@ fn store_in_cache(
             .load(std::sync::atomic::Ordering::Acquire)
             == epoch
         {
-            *guard = Some((key, String::new(), items.to_vec(), hit_cap));
+            *guard = Some((key, prefix.to_owned(), items.to_vec(), hit_cap));
         }
     }
 }
